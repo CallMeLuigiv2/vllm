@@ -2604,6 +2604,24 @@ class Scheduler(SchedulerInterface):
                 result = self.ec_connector.lookup_cache_item(item_identifier)
                 load_from_connector = result is ECLookupResult.HIT
                 defer = result is ECLookupResult.HIT_PENDING
+                # A miss leaves only a local encode, which an item larger than
+                # the whole compute budget can never get.
+                if (
+                    result is ECLookupResult.MISS
+                    and num_encoder_embeds > self.max_num_encoder_input_tokens
+                ):
+                    logger.warning(
+                        "Request %s input %d (identifier %r) needs %d encoder "
+                        "tokens, over the compute budget of %d, and the EC "
+                        "connector does not have it; failing the request.",
+                        request.request_id,
+                        i,
+                        item_identifier,
+                        num_encoder_embeds,
+                        self.max_num_encoder_input_tokens,
+                    )
+                    self.encoder_cache_mismatch_reqs.add(request.request_id)
+                    return [], 0, encoder_compute_budget, [], []
 
             # External loads need cache space but consume no encoder compute.
             if defer or not self.encoder_cache_manager.can_allocate(

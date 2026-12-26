@@ -6466,6 +6466,55 @@ def test_ec_connector_cache_miss_fails_metadata_only_item(use_kv_connector):
     assert request.request_id not in scheduler.requests
 
 
+def _ec_scheduler_with_item_over_compute_budget(ec_role, *, cached):
+    """An item one token larger than a step can encode, but that fits the cache."""
+    scheduler = create_scheduler(
+        model="llava-hf/llava-1.5-7b-hf",
+        use_ec_connector=True,
+        ec_role=ec_role,
+        max_num_batched_tokens=64,
+        max_model_len=4096,
+        encoder_cache_size=4096,
+    )
+    assert scheduler.ec_connector is not None
+    scheduler.ec_connector.has_cache_item = Mock(return_value=cached)  # type: ignore[method-assign]
+    length = scheduler.max_num_encoder_input_tokens + 1
+    request = create_requests(
+        num_requests=1,
+        num_tokens=length + 10,
+        mm_positions=[[PlaceholderRange(offset=0, length=length)]],
+    )[0]
+    scheduler.add_request(request)
+    return scheduler, request
+
+
+@pytest.mark.parametrize("ec_role", ["ec_producer", "ec_consumer", "ec_both"])
+def test_ec_connector_miss_fails_item_over_compute_budget(ec_role):
+    """No later step could encode the item, so the request must not wait."""
+    scheduler, request = _ec_scheduler_with_item_over_compute_budget(
+        ec_role, cached=False
+    )
+
+    output = scheduler.schedule()
+    assert not output.scheduled_encoder_inputs
+    scheduler.update_from_output(output, make_empty_encoder_model_runner_output(output))
+
+    assert request.status == RequestStatus.FINISHED_ERROR
+    assert request.request_id not in scheduler.requests
+
+
+def test_ec_connector_hit_loads_item_over_compute_budget():
+    """Loading from the connector uses no encoder compute."""
+    scheduler, request = _ec_scheduler_with_item_over_compute_budget(
+        "ec_consumer", cached=True
+    )
+
+    output = scheduler.schedule()
+
+    assert not output.scheduled_encoder_inputs
+    _assert_right_ec_connector_metadata(output, mm_features_list=request.mm_features)
+
+
 def test_kv_consumer_without_kv_fails_metadata_only_item():
     """A KV consumer accepts metadata-only items because P's KV covers them.
 
